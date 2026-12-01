@@ -1,5 +1,28 @@
 import { check, Match } from 'meteor/check';
 
+// checked per call, so environments without async methods can be simulated in tests
+const supportsAsyncMethods = () =>
+    typeof Meteor.callAsync === 'function' &&
+    typeof Meteor.applyAsync === 'function';
+
+const canCallAsync = method =>
+  supportsAsyncMethods() && typeof method.connection.applyAsync === 'function';
+
+// Thrown from a client stub started by call() when validate returns a promise.
+// Meteor's client `apply` cannot wait for an async stub, so call() catches this
+// and retries through callAsync, which awaits validation before calling the server.
+const asyncValidationInCallStub = new Error(
+  'validate returned a promise inside a call() stub; retrying with callAsync');
+
+function callAsyncWithCallback(method, args, callback) {
+  const promise = method.callAsync(args);
+  if (!callback) {
+    return promise;
+  }
+  promise.then(result => callback(undefined, result), callback);
+  return undefined;
+}
+
 export class ValidatedMethod {
   constructor(options) {
     // Default to no mixins
@@ -71,21 +94,46 @@ export class ValidatedMethod {
       args = {};
     }
 
+    // Async validation needs callAsync on the client. It is detected on the
+    // first call and remembered, so later calls skip the synchronous stub.
+    const canRetryAsync = Meteor.isClient &&
+      canCallAsync(this) &&
+      this.applyOptions.throwStubExceptions &&
+      !DDP._CurrentMethodInvocation.get();
+    if (canRetryAsync && this._validatesAsync) {
+      return callAsyncWithCallback(this, args, callback);
+    }
+
+    const wasInCallStub = this._inCallStub;
+    this._inCallStub = canRetryAsync;
     try {
       return this.connection.apply(this.name, [args], this.applyOptions, callback);
     } catch (err) {
-      if (callback) {
-        // Get errors from the stub in the same way as from the server-side method
-        callback(err);
-      } else {
+      if (err !== asyncValidationInCallStub) {
+        if (callback) {
+          // Get errors from the stub in the same way as from the server-side method
+          callback(err);
+          return undefined;
+        }
         // No callback passed, throw instead of silently failing; this is what
         // "normal" Methods do if you don't pass a callback.
         throw err;
       }
+    } finally {
+      this._inCallStub = wasInCallStub;
     }
+
+    this._validatesAsync = true;
+    return callAsyncWithCallback(this, args, callback);
   }
 
   callAsync(args) {
+    // Report missing support as a rejection, like any other callAsync failure
+    if (!canCallAsync(this)) {
+      return Promise.reject(new Error(supportsAsyncMethods()
+        ? `The connection of method '${this.name}' does not support applyAsync`
+        : 'Async methods are not supported in this version of Meteor'));
+    }
 		//taken from the callAsync method internals which will use applyAsync with a isFromCallAsync param
 		//which will flag methods as running on DDP
 		//reset current method invocation and mark it as running
@@ -132,15 +180,36 @@ export class ValidatedMethod {
     methodInvocation.name = this.name;
 
     const validateResult = this.validate.bind(methodInvocation)(args);
-
-    if (typeof validateResult !== 'undefined') {
+    const boundFn = this.run.bind(methodInvocation);
+    const isUndefined = typeof validateResult === 'undefined';
+    const isPromiseLike = typeof validateResult?.then === 'function';
+    const fail = () => {
       throw new Error(`Returning from validate doesn't do anything; \
 perhaps you meant to throw an error?`);
+    };
+
+    if (!isUndefined) {
+      if (isPromiseLike) {
+        if (this._inCallStub) {
+          // The retry validates again, so this result is only discarded.
+          Promise.resolve(validateResult).catch(() => {});
+          throw asyncValidationInCallStub;
+        }
+        const runAsync = async () => {
+          const validateResultValue = await validateResult;
+          if (typeof validateResultValue !== 'undefined') {
+            fail();
+          }
+          return boundFn(args);
+        }
+        return runAsync();
+      }
+      fail();
     }
 
-    return this.run.bind(methodInvocation)(args);
+    return boundFn(args);
   }
-};
+}
 
 // Mixins get a chance to transform the arguments before they are passed to the actual Method
 function applyMixins(args, mixins) {
