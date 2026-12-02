@@ -1202,3 +1202,4 @@ import './tests/server-only.js';
 import './tests/rate-limit.js';
 import './tests/stub-promise.js';
 import './tests/create-method.js';
+import './tests/functional.js';

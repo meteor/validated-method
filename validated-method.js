@@ -438,12 +438,62 @@ function toCallable(method) {
   return callable;
 }
 
+// Options set with schema(), server(), open() and close(), and the function
+// they wrap
+const functionOptions = Symbol('functionOptions');
+const wrappedFunction = Symbol('wrappedFunction');
+
+// Returns a new function, so the original can be reused with other options
+function withOptions(fn, options) {
+  check(fn, Function);
+  const original = fn[wrappedFunction] || fn;
+  const wrapper = function (...args) {
+    return original.apply(this, args);
+  };
+  // createMethod checks the number of parameters
+  Object.defineProperty(wrapper, 'length', { value: original.length });
+  wrapper[wrappedFunction] = original;
+  wrapper[functionOptions] = { ...fn[functionOptions], ...options };
+  return wrapper;
+}
+
+/**
+ * schema(value)(fn): validate the method's arguments with value. On the
+ * client, fn may be missing, for example when it is imported from server code.
+ */
+export const schema = value => fn => withOptions(
+  fn === undefined && Meteor.isClient ? () => {} : fn, { schema: value });
+
+// Runs the method on the server only, see the serverOnly option
+export const server = fn => withOptions(fn, { serverOnly: true });
+
+// The method does not require a logged-in user
+export const open = fn => withOptions(fn, { open: true });
+
+// The method requires a logged-in user, whatever the configuration says
+export const close = fn => withOptions(fn, { open: false });
+
 /**
  * Creates a method and returns a function that calls it and returns a
  * promise. Takes the ValidatedMethod options; `options` is accepted as an
  * alias of applyOptions. Without run, returns { pipe(...steps) }.
+ *
+ * createMethod(name, fn) creates a method from a function, optionally
+ * wrapped with schema(), server(), open() or close().
  */
-export function createMethod(options) {
+export function createMethod(options, fn) {
+  if (typeof options === 'string') {
+    check(fn, Function);
+    return createMethod({
+      name: options,
+      ...fn[functionOptions],
+      run: fn[wrappedFunction] || fn,
+    });
+  }
+  if (typeof options === 'function') {
+    // Minifiers rename functions, so the client would call another method name
+    throw new Error('Pass the method name to createMethod: createMethod(name, fn)');
+  }
   check(options, Match.ObjectIncluding({ name: String }));
   const { run, options: aliasedApplyOptions, ...rest } = options;
   const { name, schema, validate } = rest;
