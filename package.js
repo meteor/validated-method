@@ -13,6 +13,7 @@ Package.onUse(function (api) {
     'check',
     'ddp',
   ]);
+  api.use('ddp-rate-limiter', 'server');
 
   api.mainModule('validated-method.js');
   api.export('ValidatedMethod');

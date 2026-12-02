@@ -1199,3 +1199,4 @@ import './tests/hooks.js';
 import './tests/auth.js';
 import './tests/schema.js';
 import './tests/server-only.js';
+import './tests/rate-limit.js';

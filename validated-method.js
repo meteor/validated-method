@@ -165,6 +165,7 @@ export class ValidatedMethod {
       after: hooksPattern,
       open: Match.Optional(Boolean),
       serverOnly: Match.Optional(Boolean),
+      rateLimit: Match.Optional({ limit: Number, interval: Number }),
     }));
 
     const serverOnly = options.serverOnly ?? config.serverOnly;
@@ -191,6 +192,18 @@ export class ValidatedMethod {
     Object.assign(this, options);
     this._validatesWithSchema = validatesWithSchema;
     this.serverOnly = serverOnly;
+
+    if (this.rateLimit && Meteor.isServer) {
+      // Counted per method, user, connection and client address
+      const { DDPRateLimiter } = Package['ddp-rate-limiter'];
+      this._rateLimitRuleId = DDPRateLimiter.addRule({
+        type: 'method',
+        name: this.name,
+        userId: () => true,
+        connectionId: () => true,
+        clientAddress: () => true,
+      }, this.rateLimit.limit, this.rateLimit.interval);
+    }
 
     // A client without the method sends calls straight to the server
     if (serverOnly && Meteor.isClient) {
