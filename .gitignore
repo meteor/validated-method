@@ -1,0 +1,5 @@
+node_modules/
+.coverage-backup/
+.nyc_output/
+coverage/
+.test-app/

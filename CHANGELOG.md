@@ -1,5 +1,41 @@
 # Change log
 
+## 3.0.0
+
+Adds most of [jam:method](https://github.com/jamauro/method)'s features.
+
+- **Breaking:** methods require a logged-in user and throw `Meteor.Error('logged-out')`
+  otherwise, also when called from server code outside a method. Set `open: true` on a method,
+  or call `ValidatedMethod.configure({ open: true })` to keep the previous behavior.
+- `schema` option: validate with a `check` pattern, a zod schema or a SimpleSchema instance.
+  `run` receives the parsed arguments, and `method.validate.only(args)` validates a subset.
+- `before` and `after` hooks, with a context that has `onResult` and `onError`.
+- `serverOnly` and `rateLimit` options.
+- `ValidatedMethod.configure` (also exported as `configure`) for global hooks, `open`,
+  `loggedOutError`, `serverOnly` and default `applyOptions`.
+- `createMethod` returns a function that calls the method, with `.pipe`, `.validate` and
+  `.call(context, args)`. `createMethod(name, fn)` works with the `schema`, `server`, `open`
+  and `close` wrappers, and `Methods` is exported for code written for jam:method.
+- `attachMethods(collection, methods)` makes methods callable as `Todos.setDone(args)`.
+- On Meteor 3, the promise from client `callAsync` has `stubPromise` and `serverPromise`.
+- Integrates with jam:easy-schema and jam:offline when the app uses them.
+- Fixed: `callAsync` no longer changes the method's `applyOptions` for later `call`s.
+- The package now uses `ddp-rate-limiter` on the server.
+
+## 2.0.0
+
+- **Breaking:** requires Meteor 2.3 or newer; Meteor 1.x is no longer supported.
+- `validate` may return a promise, so async validators such as SimpleSchema 3's
+  `validator()` are supported. `run` waits for validation to finish.
+  [PR #96](https://github.com/meteor/validated-method/pull/96)
+- On the client, `call` routes methods with async validation through `callAsync`,
+  so validation errors still stop the server call. Without a callback, `call`
+  then returns a promise.
+- `callAsync` rejects instead of throwing when async methods are unavailable
+  (Meteor older than 2.8, or a connection without `applyAsync`).
+- The test suite runs on `meteortesting:mocha` with coverage, and CI covers
+  Meteor 2.3 to 3.6.
+
 ## 1.3.0
 
 - Added `callAsync` as the counter part for `Meteor.callAsync` 
