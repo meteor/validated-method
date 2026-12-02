@@ -14,6 +14,20 @@ const canCallAsync = method =>
 const asyncValidationInCallStub = new Error(
   'validate returned a promise inside a call() stub; retrying with callAsync');
 
+// With jam:offline syncing automatically (a weak dependency), calls made
+// while disconnected are also queued for it to replay, so Meteor must not
+// resend them itself
+function offlineApplyOptions(method, args, applyOptions) {
+  const jamOffline = Meteor.isClient && Package['jam:offline'];
+  if (!jamOffline?.Offline?.config?.autoSync) return applyOptions;
+  const { connection } = method;
+  const status = typeof connection.status === 'function' ? connection.status() : Meteor.status();
+  if (status.connected) return applyOptions;
+  Promise.resolve(jamOffline.queueMethod(method.name, args))
+    .catch(error => Meteor._debug(`jam:offline could not queue method '${method.name}'`, error));
+  return { ...applyOptions, noRetry: true };
+}
+
 function callAsyncWithCallback(method, args, callback) {
   const promise = method.callAsync(args);
   if (!callback) {
@@ -303,7 +317,8 @@ export class ValidatedMethod {
     const wasInCallStub = this._inCallStub;
     this._inCallStub = canRetryAsync;
     try {
-      return this.connection.apply(this.name, [args], this.applyOptions, callback);
+      return this.connection.apply(this.name, [args],
+        offlineApplyOptions(this, args, this.applyOptions), callback);
     } catch (err) {
       if (err !== asyncValidationInCallStub) {
         if (callback) {
@@ -346,7 +361,11 @@ export class ValidatedMethod {
 					//to catch client exceptions and re-throw them as promise rejections
 					//mimic callAsync through isFromCallAsync
 					//merge with this.applyOptions without changing them for later calls
-					{ ...this.applyOptions, throwStubExceptions: true, isFromCallAsync: true },
+					{
+						...offlineApplyOptions(this, args, this.applyOptions),
+						throwStubExceptions: true,
+						isFromCallAsync: true,
+					},
 					(err, serverResult) => {
 						//set the current invocation running to false as soon as server returned its
 						//promise so that subsequent methods in .then's of the first method run in their
