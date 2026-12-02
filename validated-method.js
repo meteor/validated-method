@@ -530,6 +530,42 @@ export function createMethod(options, fn) {
   };
 }
 
+/**
+ * Creates a method for each function in methods, named
+ * `${collection._name}.${key}`, and sets it on the collection, so
+ * Todos.create(args) calls the 'todos.create' method. Functions from
+ * createMethod keep their name. options apply to every created method; a
+ * promise of methods, such as import('./methods'), is attached once it
+ * resolves.
+ */
+export function attachMethods(collection, methods, options = {}) {
+  if (isThenable(methods)) {
+    return Promise.resolve(methods).then(resolved => attachMethods(collection, resolved, options));
+  }
+  check(collection, Match.Where(value => typeof value?._name === 'string'));
+  check(methods, Match.Where(value => value !== null && typeof value === 'object'));
+  check(options, Object);
+
+  const entries = Object.entries(methods);
+  // Check every name first, so an error leaves the collection unchanged
+  entries.forEach(([key, value]) => {
+    check(value, Function);
+    if (key in collection) {
+      throw new Error(`Cannot attach method '${key}' to the '${collection._name}' collection: `
+        + 'it already has a property with that name');
+    }
+  });
+  entries.forEach(([key, value]) => {
+    collection[key] = value[createdMethod] ? value : createMethod({
+      name: `${collection._name}.${key}`,
+      ...options,
+      ...value[functionOptions],
+      run: value[wrappedFunction] || value,
+    });
+  });
+  return collection;
+}
+
 // The jam:method entry point
 export const Methods = Object.freeze({
   config,
