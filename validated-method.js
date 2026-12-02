@@ -86,6 +86,8 @@ const config = {
   // methods require a logged-in user unless they set `open: true`
   open: false,
   loggedOutError: new Meteor.Error('logged-out', 'You must be logged in'),
+  // methods created afterwards skip the client simulation
+  serverOnly: false,
 };
 
 export function configure(options) {
@@ -95,6 +97,7 @@ export function configure(options) {
     applyOptions: Match.Optional(Object),
     open: Match.Optional(Boolean),
     loggedOutError: Match.Optional(Match.Where(error => error instanceof Error)),
+    serverOnly: Match.Optional(Boolean),
   });
   return Object.assign(config, options);
 }
@@ -161,7 +164,10 @@ export class ValidatedMethod {
       before: hooksPattern,
       after: hooksPattern,
       open: Match.Optional(Boolean),
+      serverOnly: Match.Optional(Boolean),
     }));
+
+    const serverOnly = options.serverOnly ?? config.serverOnly;
 
     // Default options passed to Meteor.apply, can be overridden with applyOptions
     const defaultApplyOptions = {
@@ -176,12 +182,20 @@ export class ValidatedMethod {
     options.applyOptions = {
       ...defaultApplyOptions,
       ...config.applyOptions,
-      ...options.applyOptions
+      ...options.applyOptions,
+      // Without a simulation there is no stub value to return
+      ...(serverOnly && { returnStubValue: false }),
     };
 
     // Attach all options to the ValidatedMethod instance
     Object.assign(this, options);
     this._validatesWithSchema = validatesWithSchema;
+    this.serverOnly = serverOnly;
+
+    // A client without the method sends calls straight to the server
+    if (serverOnly && Meteor.isClient) {
+      return;
+    }
 
     const method = this;
     this.connection.methods({
