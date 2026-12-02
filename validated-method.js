@@ -276,7 +276,8 @@ export class ValidatedMethod {
 			DDP._CurrentMethodInvocation._set();
 			DDP._CurrentMethodInvocation._setCallAsyncMethodRunning(true);
 
-			return new Promise((resolve, reject) => {
+			let applyResult;
+			const promise = new Promise((resolve, reject) => {
 				const clientResultOrThenable = this.connection.applyAsync(
 					this.name,
 					[args],
@@ -300,10 +301,23 @@ export class ValidatedMethod {
 					}
 				),
 				isThenable = clientResultOrThenable && typeof clientResultOrThenable.then === 'function';
+				applyResult = clientResultOrThenable;
 
 				//catch exceptions on the stub and re-route them to the promise wrapper
 				if (isThenable) clientResultOrThenable.catch(err => reject(err));
 			});
+
+			// Meteor 3 also reports the simulation's result, for example to use an
+			// inserted document's ID before the server confirms it
+			const stubPromise = applyResult && applyResult.stubPromise;
+			if (typeof stubPromise?.then === 'function') {
+				promise.stubPromise = stubPromise;
+				promise.serverPromise = promise.then(result => result);
+				// Callers may use only one of them
+				stubPromise.catch(() => {});
+				promise.serverPromise.catch(() => {});
+			}
+			return promise;
 		}
 
 		//when called from server, just return the promise as returned by the method
