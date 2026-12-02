@@ -50,8 +50,11 @@ const puppeteerVersion = modernNode ? '24.43.1' : '19.11.1';
 const testApp = path.join(root, '.test-app');
 fs.mkdirSync(testApp, { recursive: true });
 // Versions resolved by a newer Meteor release would block an older one
-// ("Potentially incompatible change required to top-level dependency")
+// ("Potentially incompatible change required to top-level dependency"), and a
+// cached resolution misses packages added to package.js since
+// ("Depending on unknown package")
 fs.rmSync(path.join(testApp, '.meteor', 'versions'), { force: true });
+fs.rmSync(path.join(testApp, '.meteor', 'local', 'resolver-result-cache.json'), { force: true });
 fs.writeFileSync(path.join(testApp, 'package.json'), `${JSON.stringify({
   private: true,
   dependencies: {
