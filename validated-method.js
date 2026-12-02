@@ -401,6 +401,92 @@ export class ValidatedMethod {
   }
 }
 
+// Marks the functions returned by createMethod
+const createdMethod = Symbol('createdMethod');
+
+// Each step gets the previous step's result; returning undefined passes the
+// previous value on
+const pipeline = steps => function (input, context) {
+  return steps.reduce((previous, step) => andThen(previous, value =>
+    andThen(step.call(this, value, context), result => (result === undefined ? value : result))
+  ), input);
+};
+
+// createMethod validators may return anything, as in jam:method
+const ignoreResult = validate => {
+  const wrapped = function (args) {
+    return andThen(validate.call(this, args), () => undefined);
+  };
+  wrapped.only = validate.only;
+  return wrapped;
+};
+
+function toCallable(method) {
+  // Calls the method like callAsync
+  const callable = args => method.callAsync(args);
+  Object.defineProperty(callable, 'name', { value: method.name });
+  // Validates without running the method
+  callable.validate = args => method.validate(args);
+  if (method.validate.only) {
+    callable.validate.only = args => method.validate.only(args);
+  }
+  // Runs the method body with a given invocation context, for example
+  // { userId } in tests, like _execute but always returning a promise
+  callable.call = async (context, args) => method._execute(context, args);
+  callable.method = method;
+  callable[createdMethod] = true;
+  return callable;
+}
+
+/**
+ * Creates a method and returns a function that calls it and returns a
+ * promise. Takes the ValidatedMethod options; `options` is accepted as an
+ * alias of applyOptions. Without run, returns { pipe(...steps) }.
+ */
+export function createMethod(options) {
+  check(options, Match.ObjectIncluding({ name: String }));
+  const { run, options: aliasedApplyOptions, ...rest } = options;
+  const { name, schema, validate } = rest;
+
+  const build = (body, steps) => {
+    if (schema !== undefined && validate !== undefined) {
+      throw new Error(`Pass either schema or validate to method '${name}', not both`);
+    }
+    // Methods whose steps take no arguments need no validation
+    const takesArgs = steps.some(step => step.length > 0);
+    if (schema === undefined && validate === undefined && takesArgs) {
+      throw new Error(`Method '${name}' needs a schema or a validate function`);
+    }
+    let validator;
+    if (validate) validator = ignoreResult(validate);
+    else if (schema === undefined) validator = null;
+    return toCallable(new ValidatedMethod({
+      ...rest,
+      validate: validator,
+      applyOptions: { ...aliasedApplyOptions, ...rest.applyOptions },
+      run: body,
+    }));
+  };
+
+  if (run !== undefined) {
+    check(run, Function);
+    return build(run, [run]);
+  }
+  return {
+    pipe(...steps) {
+      check(steps, [Function]);
+      return build(pipeline(steps), steps);
+    },
+  };
+}
+
+// The jam:method entry point
+export const Methods = Object.freeze({
+  config,
+  configure,
+  create: createMethod,
+});
+
 // Mixins get a chance to transform the arguments before they are passed to the actual Method
 function applyMixins(args, mixins) {
   // Save name of the method here, so we can attach it to potential error messages
