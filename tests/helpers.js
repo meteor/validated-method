@@ -15,7 +15,8 @@ export function unitMethod(options = {}) {
   return new ValidatedMethod({
     name: 'unitMethod',
     connection: { methods() {} },
-    validate: null,
+    // A schema provides validate
+    ...(options.schema === undefined && { validate: null }),
     run() {},
     ...options,
   });

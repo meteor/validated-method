@@ -12,6 +12,7 @@
     "istanbul-lib-instrument": "6.0.3",
     "istanbul-lib-report": "3.0.1",
     "istanbul-reports": "3.2.0",
-    "simpl-schema": "^1.13.1"
+    "simpl-schema": "^1.13.1",
+    "zod": "^3.25.76"
   }
 }

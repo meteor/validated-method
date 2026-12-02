@@ -36,6 +36,46 @@ const toArray = value => {
 
 const hooksPattern = Match.Optional(Match.OneOf(Function, [Function]));
 
+const isPlainObject = value => value !== null && typeof value === 'object' &&
+  [Object.prototype, null].includes(Object.getPrototypeOf(value));
+
+// The part of an object pattern that covers the given keys. Keys missing
+// from the pattern stay out, so check() still rejects them.
+const pickPattern = (pattern, keys) => {
+  if (!isPlainObject(pattern)) return pattern;
+  const picked = {};
+  keys.filter(key => key in pattern).forEach(key => { picked[key] = pattern[key]; });
+  return picked;
+};
+
+// Builds validate from a schema: a zod-like schema (parse), a SimpleSchema
+// (validate) or a check() pattern. It resolves to the arguments run gets, so
+// zod transforms and defaults apply. validate.only checks just the keys given.
+function schemaValidator(schema) {
+  // Plain objects are check() patterns, even with a `parse` or `validate` key
+  const isInstance = !isPlainObject(schema);
+  let validate;
+  if (isInstance && typeof schema.parse === 'function') {
+    validate = data => schema.parse(data);
+    validate.only = data => (typeof schema.partial === 'function' ? schema.partial() : schema)
+      .parse(data);
+  } else if (isInstance && typeof schema.validate === 'function') {
+    // SimpleSchema 3 validates asynchronously
+    validate = data => andThen(schema.validate(data), () => data);
+    validate.only = data => andThen(schema.pick(...Object.keys(data)).validate(data), () => data);
+  } else {
+    validate = data => {
+      check(data, schema);
+      return data;
+    };
+    validate.only = data => {
+      check(data, pickPattern(schema, Object.keys(Object(data))));
+      return data;
+    };
+  }
+  return validate;
+}
+
 // Package-wide defaults, changed with ValidatedMethod.configure()
 const config = {
   // run before / after every method
@@ -102,6 +142,13 @@ export class ValidatedMethod {
       options.validate = function () {};
     }
 
+    // A schema builds validate unless something else, such as a mixin,
+    // already provided one
+    const validatesWithSchema = options.validate === undefined && options.schema !== undefined;
+    if (validatesWithSchema) {
+      options.validate = schemaValidator(options.schema);
+    }
+
     // If this is null/undefined, make it an empty object
     options.applyOptions = options.applyOptions || {};
 
@@ -134,6 +181,7 @@ export class ValidatedMethod {
 
     // Attach all options to the ValidatedMethod instance
     Object.assign(this, options);
+    this._validatesWithSchema = validatesWithSchema;
 
     const method = this;
     this.connection.methods({
@@ -283,9 +331,14 @@ export class ValidatedMethod {
         Promise.resolve(result).catch(() => {});
         throw asyncValidationInCallStub;
       }
-      return Promise.resolve(result).then(value => checkValidateResult(value, args));
+      return Promise.resolve(result).then(value => this._validatedArgs(value, args));
     }
-    return checkValidateResult(result, args);
+    return this._validatedArgs(result, args);
+  }
+
+  _validatedArgs(validateResult, args) {
+    // Schema validators return the parsed arguments
+    return this._validatesWithSchema ? validateResult : checkValidateResult(validateResult, args);
   }
 
   // Global before hooks, the method's before hooks, run, the method's after
