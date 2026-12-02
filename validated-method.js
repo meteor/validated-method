@@ -148,8 +148,8 @@ export class ValidatedMethod {
 					//ensure throwStubExceptions which we need in order
 					//to catch client exceptions and re-throw them as promise rejections
 					//mimic callAsync through isFromCallAsync
-					//merge with this.applyOptions
-					Object.assign(this.applyOptions, { throwStubExceptions: true, isFromCallAsync: true }),
+					//merge with this.applyOptions without changing them for later calls
+					{ ...this.applyOptions, throwStubExceptions: true, isFromCallAsync: true },
 					(err, serverResult) => {
 						//set the current invocation running to false as soon as server returned its
 						//promise so that subsequent methods in .then's of the first method run in their

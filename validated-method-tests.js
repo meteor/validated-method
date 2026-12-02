@@ -1000,12 +1000,17 @@ if (Meteor.isClient && supportsAsyncMethods) {
         assert.strictEqual(receiver, method.connection);
         assert.equal(captured[0], method.name);
         assert.strictEqual(captured[1][0], args);
-        assert.strictEqual(captured[2], method.applyOptions);
         assert.deepEqual(captured[2], {
           returnStubValue: true,
           throwStubExceptions: true,
           wait: true,
           isFromCallAsync: true,
+        });
+        // The forced options apply to this call only
+        assert.deepEqual(method.applyOptions, {
+          returnStubValue: true,
+          throwStubExceptions: false,
+          wait: true,
         });
         assert.isUndefined(DDP._CurrentMethodInvocation.get());
         assert.isTrue(DDP._CurrentMethodInvocation._isCallAsyncMethodRunning());
