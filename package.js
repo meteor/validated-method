@@ -1,7 +1,7 @@
 Package.describe({
   name: 'mdg:validated-method',
   summary: 'A simple wrapper for Meteor.methods',
-  version: '2.0.0',
+  version: '3.0.0',
   documentation: 'README.md',
 });
 

@@ -7,7 +7,13 @@
 const method = new ValidatedMethod({
   name, // DDP method name
   mixins, // Method extensions
-  validate, // argument validation
+  validate, // argument validation, or:
+  schema, // a check() pattern, zod or SimpleSchema schema (added in 3.0.0)
+  before, // hooks around run (added in 3.0.0)
+  after,
+  open, // true if logged-out users may call it (added in 3.0.0)
+  serverOnly, // true to skip the client simulation (added in 3.0.0)
+  rateLimit, // { limit, interval } (added in 3.0.0)
   applyOptions, // options passed to Meteor.apply
   run // Method body
 });
@@ -19,13 +25,20 @@ method.call({ arg1, arg2 });
 method.callAsync({ arg1, arg2 }); 
 //      ˆˆˆˆˆ not callback based, returns a Promise.
 
+// A method you call directly, returns a Promise (added in 3.0.0)
+const add = createMethod({ name, schema, run });
+await add({ arg1, arg2 });
 ```
 
 This is a simple wrapper package for `Meteor.methods`. The need for such a package came
 when the Meteor Guide was being written and we realized there was a lot of best-practices
 boilerplate around methods that could be easily abstracted away.
 
-> Note: this package requires Meteor 2.3 or newer. `callAsync` requires Meteor 2.8 or newer.
+> Note: this package requires Meteor 2.3 or newer. `callAsync` and the functions returned by
+> `createMethod` require Meteor 2.8 or newer.
+
+> **Since 3.0.0, methods require a logged-in user** unless they set `open: true`. See
+> [Requiring a logged-in user](#requiring-a-logged-in-user).
 
 ### Benefits of ValidatedMethod
 
@@ -39,6 +52,9 @@ waste server-side resources.
 1. Get the return value of the stub by default, to take advantage of [consistent ID generation](#id-generation-and-returnstubvalue). This
 way you can implement a custom insert method with optimistic UI.
 1. Install Method extensions via mixins.
+1. Validate with a `schema`, run `before` and `after` hooks, rate limit, and skip the client
+simulation with built-in options. Most of these come from
+[jam:method](https://github.com/jamauro/method), see [Coming from jam:method](#coming-from-jammethod).
 
 See extensive code samples in the [Todos example app](https://github.com/meteor/todos).
 
@@ -163,6 +179,31 @@ const method = new ValidatedMethod({
 });
 ```
 
+#### Using the schema option
+
+Instead of a `validate` function, you can pass a `schema`. It can be a `check` pattern, a
+[zod](https://zod.dev) schema, or a SimpleSchema instance:
+
+```js
+const setDone = new ValidatedMethod({
+  name: 'todos.setDone',
+  schema: { _id: String, done: Boolean }, // check pattern
+  // schema: z.object({ _id: z.string(), done: z.boolean() }), // zod
+  // schema: new SimpleSchema({ _id: String, done: Boolean }), // SimpleSchema
+  run({ _id, done }) {
+    // ...
+  },
+});
+```
+
+`run` receives the arguments as the schema returns them, so zod transforms and defaults apply.
+Use `method.validate(args)` to validate without running the method, and
+`method.validate.only(args)` to validate only the keys you pass, for example a single form field.
+SimpleSchema 3 validates asynchronously, see [Async validation](#async-validation).
+
+When a method has both, `validate` wins over `schema`, so mixins that build `validate` from a
+`schema` option, like the [schemaMixin](#mixins) below, keep working.
+
 #### Async validation
 
 `validate` may return a promise, for example when it is an `async` function or a
@@ -196,6 +237,76 @@ default. Otherwise, and when the method is invoked through `Meteor.call` directl
 Meteor's default behavior applies: the server validates the arguments, and Meteor
 logs a warning about the async simulation.
 
+#### Requiring a logged-in user
+
+Since 3.0.0, a method throws `Meteor.Error('logged-out')` when there is no logged-in user, before
+validating its arguments. Set `open: true` on methods anyone may call:
+
+```js
+const signUp = new ValidatedMethod({
+  name: 'users.signUp',
+  open: true,
+  // ...
+});
+```
+
+This also applies to calls from server code outside a method, which have no user. To test a
+method, pass a `userId` in the context, see [method#_execute](#method_executecontext-object-args-object).
+To keep the behavior of earlier versions, make every method open and require a user where needed
+with `open: false`:
+
+```js
+ValidatedMethod.configure({ open: true });
+```
+
+#### Before and after hooks
+
+`before` and `after` take a function or an array of functions. `before` hooks run after
+validation, with the arguments; `after` hooks run after `run`, with its result. Hooks run with the
+method invocation as `this`, can be async, and pass their input on: they can throw, but they
+cannot change the arguments or the result.
+
+```js
+async function checkOwnership({ _id }) {
+  const todo = await Todos.findOneAsync(_id);
+  if (todo.authorId !== this.userId) {
+    throw new Meteor.Error('not-authorized');
+  }
+}
+
+function log(result, context) {
+  console.log(`${context.name} returned`, result);
+}
+
+const setDone = new ValidatedMethod({
+  name: 'todos.setDone',
+  schema: { _id: String, done: Boolean },
+  before: checkOwnership,
+  after: log,
+  run({ _id, done }) {
+    return Todos.updateAsync(_id, { $set: { done } });
+  },
+});
+```
+
+Hooks and `run` get a context as their second argument, with the method `name`, the validated
+`originalInput`, and `onResult(callback)` and `onError(callback)` to observe the outcome. An
+`onError` callback may return another error to throw instead.
+
+[Global hooks](#configuring) run around every method's own hooks.
+
+#### Server-only methods
+
+`serverOnly: true` skips the client simulation: the method is not defined on the client, and calls
+go straight to the server. The method's code is still sent to the client unless you import it from
+[secret server code](#secret-server-code), for example with `await import()` inside `run`.
+
+#### Rate limiting
+
+`rateLimit: { limit, interval }` allows `limit` calls per `interval` milliseconds for each user,
+connection and client address, through
+[DDPRateLimiter](https://docs.meteor.com/api/methods.html#ddpratelimiter).
+
 #### Skipping argument validation
 
 If your method does not need argument validation, perhaps because it does not take any arguments, you can use `validate: null` to skip argument validation.
@@ -225,6 +336,26 @@ Other options you might be interested in passing are:
 
 - `noRetry: true` This will stop the method from retrying if your client disconnects and reconnects.
 - `onResultReceived: (result) => { ... }` A callback to call when the return value is sent from the server. This actually happens before the regular Method callback fires, you can read more [details about the Method lifecycle in the Meteor Guide](http://guide.meteor.com/methods.html#call-lifecycle).
+
+#### Configuring
+
+`ValidatedMethod.configure(options)`, also exported as `configure`, sets package-wide defaults.
+Call it in code that runs on the client and the server.
+
+```js
+import { configure } from 'meteor/mdg:validated-method';
+
+configure({
+  before: [], // hooks to run before every method's own before hooks
+  after: [], // hooks to run after every method's own after hooks
+  open: false, // true to let logged-out users call methods that do not set open
+  loggedOutError: new Meteor.Error('logged-out', 'You must be logged in'),
+  serverOnly: false, // true to skip the client simulation for methods created afterwards
+  applyOptions: {}, // merged into the applyOptions of methods created afterwards
+});
+```
+
+`ValidatedMethod.config` holds the current values.
 
 #### Secret server code
 
@@ -268,6 +399,21 @@ const result = await makePrivate.callAsync({
 On the client, errors thrown by the simulation reject the promise and the server is not
 called. `callAsync` requires Meteor 2.8 or newer; on older releases the promise rejects.
 
+On Meteor 3, the promise also has `stubPromise`, for the result of the client simulation, and
+`serverPromise`, for the server's result. Use them to act before the server confirms, for example
+with the ID of an inserted document:
+
+```js
+const { stubPromise, serverPromise } = insert.callAsync({ text });
+const todoId = await stubPromise;
+router.go(`/todos/${todoId}`);
+
+await serverPromise.catch(() => {
+  // The server rejected the insert, undo what you did above
+  router.go('/');
+});
+```
+
 #### method#\_execute(context: Object, args: Object)
 
 Call this from your test code to simulate calling a method on behalf of a particular user:
@@ -290,6 +436,121 @@ it('only makes the list public if you made it private', () => {
   assertListAndTodoArePrivate();
 });
 ```
+
+### createMethod
+
+`createMethod` creates a `ValidatedMethod` and returns a function that calls it, like `callAsync`:
+
+```js
+import { createMethod } from 'meteor/mdg:validated-method';
+
+export const setDone = createMethod({
+  name: 'todos.setDone',
+  schema: { _id: String, done: Boolean },
+  run({ _id, done }) {
+    return Todos.updateAsync(_id, { $set: { done } });
+  },
+});
+
+await setDone({ _id, done: true });
+```
+
+It takes the same options as `ValidatedMethod`, with a few differences:
+
+- It needs a `schema` or a `validate` function, but not both, unless the body takes no
+  arguments.
+- The return value of `validate` is ignored.
+- `options` is accepted as another name for `applyOptions`.
+
+The returned function also has:
+
+- `validate(args)` and `validate.only(args)`, to validate without running the method.
+- `call(context, args)`, to run the method body with a context such as `{ userId }` in tests. It
+  returns a promise.
+- `method`, the `ValidatedMethod`.
+
+#### Piping functions
+
+Without `run`, `createMethod` returns an object with `pipe`. Each function gets the previous
+function's result, or the previous value when it returns `undefined`:
+
+```js
+export const create = createMethod({
+  name: 'todos.create',
+  schema: { text: String },
+}).pipe(
+  checkQuota,
+  insertTodo,
+  sendNotification
+);
+```
+
+#### Creating methods from functions
+
+`createMethod(name, fn)` creates a method from a function. Wrap the function to set options:
+`schema(value)`, `server` (sets `serverOnly`), `open` and `close` (sets `open: false`):
+
+```js
+import { createMethod, schema, server } from 'meteor/mdg:validated-method';
+
+const fetchGifs = async ({ searchTerm, limit }) => { /* ... */ };
+
+export const getGifs = createMethod('gifs.fetch',
+  server(schema({ searchTerm: String, limit: Number })(fetchGifs)));
+```
+
+The name is required: minifiers rename functions, so a name taken from the function would differ
+between the client and the server.
+
+#### Attaching methods to a collection
+
+`attachMethods(collection, methods, options)` creates a method named `<collection>.<key>` for each
+function in `methods` and sets it on the collection:
+
+```js
+import { Mongo } from 'meteor/mongo';
+import { attachMethods } from 'meteor/mdg:validated-method';
+import * as methods from './methods';
+
+export const Todos = attachMethods(new Mongo.Collection('todos'), methods);
+
+await Todos.setDone({ _id, done: true }); // calls 'todos.setDone'
+```
+
+Functions returned by `createMethod` keep their name. `options` apply to every created method, and
+options set with `schema`, `server`, `open` or `close` take precedence. Names the collection already
+uses, such as `insert`, are refused. Pass a promise, such as `import('./methods')`, to keep the
+methods' code out of the initial client bundle; they are attached once it resolves.
+
+### jam:easy-schema and jam:offline
+
+When your app uses [jam:easy-schema](https://github.com/jamauro/easy-schema), object schemas are
+validated with its `check`. A collection's schema, such as `Todos.schema`, is narrowed to the keys
+that `run` destructures, and `attachMethods` gives functions without a schema the part of
+`collection.schema` they destructure:
+
+```js
+export const setDone = async ({ _id, done }) => {
+  // validated against _id and done from Todos.schema
+};
+```
+
+Nested destructuring is not supported; pass a schema explicitly then.
+
+When your app uses [jam:offline](https://github.com/jamauro/offline) with `autoSync`, calls made
+while disconnected are queued for jam:offline to replay when the client reconnects.
+
+### Coming from jam:method
+
+Most of [jam:method](https://github.com/jamauro/method) is available here. Import from
+`meteor/mdg:validated-method` instead of `meteor/jam:method`, and note these differences:
+
+- Methods take a single argument object, like `ValidatedMethod`.
+- `createMethod(fn)` needs a name: `createMethod(name, fn)`.
+- `Mongo.Collection` is not changed: use `attachMethods(collection, methods)` instead of
+  `new Mongo.Collection(name, { methods })` or `collection.attachMethods(methods)`.
+- Hooks always pass their input on, also with `pipe`.
+- There are no TypeScript declarations yet.
 
 ### Mixins
 
@@ -332,7 +593,6 @@ If you write a helpful `ValidatedMethod` mixin, please file an issue or PR so th
 
 ### Ideas
 
-- It could be nice to have a `SimpleSchema` mixin which just lets you specify a `schema` option rather than having to pass a `validator` function into the `validate` option. This would enable the below.
 - With a little bit of work, this package could be improved to allow easily generating a form from a method, based on the schema of the arguments it takes. We just need a way of specifying some of the arguments programmatically - for example, if you want to make a form to add a comment to a post, you need to pass the post ID somehow - you don't want to just have a text field called "Post ID".
 
 ### Discussion and in-depth info
@@ -426,3 +686,9 @@ missing browser coverage fails the run, and a run that does not finish within
 10 minutes is killed. Reports are also generated after
 test failures if the hooks collected counters. Startup failures produce an error
 instead of an empty coverage report.
+
+### Credits
+
+`createMethod`, hooks, the login requirement, the schema option and the jam:easy-schema and
+jam:offline integrations follow [jam:method](https://github.com/jamauro/method) by John Mauro,
+released under the MIT License.
