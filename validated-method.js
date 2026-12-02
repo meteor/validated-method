@@ -43,6 +43,9 @@ const config = {
   after: [],
   // merged into the applyOptions of methods created afterwards
   applyOptions: {},
+  // methods require a logged-in user unless they set `open: true`
+  open: false,
+  loggedOutError: new Meteor.Error('logged-out', 'You must be logged in'),
 };
 
 export function configure(options) {
@@ -50,6 +53,8 @@ export function configure(options) {
     before: hooksPattern,
     after: hooksPattern,
     applyOptions: Match.Optional(Object),
+    open: Match.Optional(Boolean),
+    loggedOutError: Match.Optional(Match.Where(error => error instanceof Error)),
   });
   return Object.assign(config, options);
 }
@@ -108,6 +113,7 @@ export class ValidatedMethod {
       applyOptions: Object,
       before: hooksPattern,
       after: hooksPattern,
+      open: Match.Optional(Boolean),
     }));
 
     // Default options passed to Meteor.apply, can be overridden with applyOptions
@@ -254,6 +260,10 @@ export class ValidatedMethod {
 
     let result;
     try {
+      // Checked first, so logged-out callers learn nothing from validation errors
+      if (!(this.open ?? config.open) && !methodInvocation.userId) {
+        throw config.loggedOutError;
+      }
       result = andThen(this._validateArgs(methodInvocation, args), input => {
         context.originalInput = input;
         return this._runPipeline(methodInvocation, input, context);

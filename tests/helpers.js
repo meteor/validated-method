@@ -1,6 +1,9 @@
 import { ValidatedMethod } from 'meteor/mdg:validated-method';
 import { assert } from 'chai';
 
+// The package configuration before any test changes it
+export const defaultConfig = { ...ValidatedMethod.config };
+
 // 2.x releases < 2.8 do not support async methods
 export const supportsAsyncMethods =
   typeof Meteor.callAsync === 'function' &&

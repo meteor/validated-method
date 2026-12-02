@@ -1,8 +1,14 @@
 import { Meteor } from 'meteor/meteor';
-import { ValidatedMethod } from 'meteor/mdg:validated-method';
+import { ValidatedMethod, configure } from 'meteor/mdg:validated-method';
+// Imported first so it records the default configuration
+import './tests/helpers.js';
 import SimpleSchema from 'simpl-schema';
 import AsyncSimpleSchema from 'meteor/aldeed:simple-schema';
 import { assert } from 'chai';
+
+// Most tests call methods without a logged-in user; tests/auth.js covers the
+// login requirement
+configure({ open: true });
 
 // 2.x releases < 2.8 do not support async methods
 const supportsAsyncMethods =
@@ -1190,3 +1196,4 @@ if (Meteor.isClient) {
 }
 
 import './tests/hooks.js';
+import './tests/auth.js';
