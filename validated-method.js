@@ -170,11 +170,16 @@ export function configure(options) {
     before: hooksPattern,
     after: hooksPattern,
     applyOptions: Match.Optional(Object),
+    // jam:method's name for applyOptions
+    options: Match.Optional(Object),
     open: Match.Optional(Boolean),
     loggedOutError: Match.Optional(Match.Where(error => error instanceof Error)),
     serverOnly: Match.Optional(Boolean),
   });
-  return Object.assign(config, options);
+  const { options: aliasedApplyOptions, ...rest } = options;
+  return Object.assign(config, rest, aliasedApplyOptions && {
+    applyOptions: { ...aliasedApplyOptions, ...rest.applyOptions },
+  });
 }
 
 function failReturnFromValidate() {

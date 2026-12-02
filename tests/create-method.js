@@ -146,6 +146,18 @@ describe('createMethod', () => {
     assert.throws(() => createMethod({ name: 'bad', connection }).pipe('step'), Match.Error);
   });
 
+  it('accepts options as an alias of applyOptions in configure', async () => {
+    const saved = { ...ValidatedMethod.config };
+    try {
+      Methods.configure({ options: { noRetry: true, wait: true }, applyOptions: { wait: false } });
+      assert.deepEqual(ValidatedMethod.config.applyOptions, { noRetry: true, wait: false });
+      assert.notProperty(ValidatedMethod.config, 'options');
+    } finally {
+      configure(saved);
+    }
+    assert.deepEqual(ValidatedMethod.config.applyOptions, saved.applyOptions);
+  });
+
   it('exports the jam:method Methods object', () => {
     assert.isTrue(Object.isFrozen(Methods));
     assert.strictEqual(Methods.create, createMethod);
