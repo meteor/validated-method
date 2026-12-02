@@ -424,7 +424,7 @@ if (Meteor.isServer) {
     });
 
     for (const [label, result] of [['value', {}], ['promise', Promise.resolve('result')]]) {
-      it('returns the identical run ' + label + ' after undefined validation', async () => {
+      it('returns the run ' + label + ' after undefined validation', async () => {
         const calls = [];
         const f = fixture({
           validate() { calls.push('validate'); },
@@ -432,9 +432,10 @@ if (Meteor.isServer) {
         });
         const method = new ValidatedMethod(f.options);
         const actual = method._execute();
-        assert.strictEqual(actual, result);
+        // A promise is chained so hooks can see its result; values stay synchronous
+        if (label === 'value') assert.strictEqual(actual, result);
+        else assert.strictEqual(await actual, await result);
         assert.deepEqual(calls, ['validate', 'run']);
-        await actual;
       });
     }
 
@@ -1187,3 +1188,5 @@ if (Meteor.isClient) {
     });
   });
 }
+
+import './tests/hooks.js';

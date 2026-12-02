@@ -23,7 +23,58 @@ function callAsyncWithCallback(method, args, callback) {
   return undefined;
 }
 
+const isThenable = value => typeof value?.then === 'function';
+
+// Continues synchronously unless the value is a promise, so methods without
+// async steps still return their result directly, as call() stubs expect.
+const andThen = (value, fn) => (isThenable(value) ? Promise.resolve(value).then(fn) : fn(value));
+
+const toArray = value => {
+  if (Array.isArray(value)) return value;
+  return value ? [value] : [];
+};
+
+const hooksPattern = Match.Optional(Match.OneOf(Function, [Function]));
+
+// Package-wide defaults, changed with ValidatedMethod.configure()
+const config = {
+  // run before / after every method
+  before: [],
+  after: [],
+  // merged into the applyOptions of methods created afterwards
+  applyOptions: {},
+};
+
+export function configure(options) {
+  check(options, {
+    before: hooksPattern,
+    after: hooksPattern,
+    applyOptions: Match.Optional(Object),
+  });
+  return Object.assign(config, options);
+}
+
+function failReturnFromValidate() {
+  throw new Error(`Returning from validate doesn't do anything; \
+perhaps you meant to throw an error?`);
+}
+
+const checkValidateResult = (result, args) => {
+  if (typeof result !== 'undefined') {
+    failReturnFromValidate();
+  }
+  return args;
+};
+
 export class ValidatedMethod {
+  static configure(options) {
+    return configure(options);
+  }
+
+  static get config() {
+    return config;
+  }
+
   constructor(options) {
     // Default to no mixins
     options.mixins = options.mixins || [];
@@ -55,6 +106,8 @@ export class ValidatedMethod {
       run: Function,
       mixins: [Function],
       applyOptions: Object,
+      before: hooksPattern,
+      after: hooksPattern,
     }));
 
     // Default options passed to Meteor.apply, can be overridden with applyOptions
@@ -69,6 +122,7 @@ export class ValidatedMethod {
 
     options.applyOptions = {
       ...defaultApplyOptions,
+      ...config.applyOptions,
       ...options.applyOptions
     };
 
@@ -179,35 +233,67 @@ export class ValidatedMethod {
     // Add `this.name` to reference the Method name
     methodInvocation.name = this.name;
 
-    const validateResult = this.validate.bind(methodInvocation)(args);
-    const boundFn = this.run.bind(methodInvocation);
-    const isUndefined = typeof validateResult === 'undefined';
-    const isPromiseLike = typeof validateResult?.then === 'function';
-    const fail = () => {
-      throw new Error(`Returning from validate doesn't do anything; \
-perhaps you meant to throw an error?`);
+    const onResult = [];
+    const onError = [];
+    // Passed to hooks and run as their second argument
+    const context = {
+      originalInput: args,
+      type: 'method',
+      name: this.name,
+      onResult(callback) { onResult.push(callback); },
+      onError(callback) { onError.push(callback); },
+    };
+    // onError callbacks may replace the error by returning another one
+    const fail = error => {
+      throw onError.reduce((current, callback) => callback(current) ?? current, error);
+    };
+    const succeed = result => {
+      onResult.forEach(callback => callback(result));
+      return result;
     };
 
-    if (!isUndefined) {
-      if (isPromiseLike) {
-        if (this._inCallStub) {
-          // The retry validates again, so this result is only discarded.
-          Promise.resolve(validateResult).catch(() => {});
-          throw asyncValidationInCallStub;
-        }
-        const runAsync = async () => {
-          const validateResultValue = await validateResult;
-          if (typeof validateResultValue !== 'undefined') {
-            fail();
-          }
-          return boundFn(args);
-        }
-        return runAsync();
-      }
-      fail();
+    let result;
+    try {
+      result = andThen(this._validateArgs(methodInvocation, args), input => {
+        context.originalInput = input;
+        return this._runPipeline(methodInvocation, input, context);
+      });
+    } catch (error) {
+      return fail(error);
     }
+    return isThenable(result) ? Promise.resolve(result).then(succeed, fail) : succeed(result);
+  }
 
-    return boundFn(args);
+  // Resolves to the arguments that the hooks and run receive
+  _validateArgs(methodInvocation, args) {
+    const result = this.validate.call(methodInvocation, args);
+    if (isThenable(result)) {
+      if (this._inCallStub) {
+        // The retry validates again, so this result is only discarded.
+        Promise.resolve(result).catch(() => {});
+        throw asyncValidationInCallStub;
+      }
+      return Promise.resolve(result).then(value => checkValidateResult(value, args));
+    }
+    return checkValidateResult(result, args);
+  }
+
+  // Global before hooks, the method's before hooks, run, the method's after
+  // hooks, then global after hooks. Hooks get the same input as run (before)
+  // or its result (after) and cannot change what the method returns.
+  _runPipeline(methodInvocation, input, context) {
+    const before = [...toArray(config.before), ...toArray(this.before)];
+    const after = [...toArray(this.after), ...toArray(config.after)];
+    let result;
+    const steps = [
+      ...before.map(hook => () => hook.call(methodInvocation, input, context)),
+      () => andThen(this.run.call(methodInvocation, input, context), value => {
+        result = value;
+      }),
+      ...after.map(hook => () => hook.call(methodInvocation, result, context)),
+    ];
+    const done = steps.reduce((previous, step) => andThen(previous, step), undefined);
+    return andThen(done, () => result);
   }
 }
 
