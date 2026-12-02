@@ -14,6 +14,8 @@ Package.onUse(function (api) {
     'ddp',
   ]);
   api.use('ddp-rate-limiter', 'server');
+  // Used when the app has them, as in jam:method
+  api.use('jam:easy-schema@1.6.1', ['client', 'server'], { weak: true });
 
   api.mainModule('validated-method.js');
   api.export('ValidatedMethod');

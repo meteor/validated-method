@@ -48,10 +48,71 @@ const pickPattern = (pattern, keys) => {
   return picked;
 };
 
+// Optional integration, see package.js
+const easySchema = () => Package['jam:easy-schema'];
+
+// The steps of a run function built by createMethod().pipe()
+const pipelineSteps = Symbol('pipelineSteps');
+
+// jam:easy-schema marks the schemas it has shaped, and collection schemas also
+// carry the collection name
+const easySchemaMeta = schema => Object.getOwnPropertySymbols(schema)
+  .map(symbol => schema[symbol])
+  .find(value => value?.shaped) || {};
+
+// The keys a function destructures from its first parameter, such as
+// ['_id', 'text'] for `async setText({ _id, text })`. Nested patterns are not
+// supported.
+const destructuredKeys = fn => {
+  const match = Function.prototype.toString.call(fn).match(/^[^(]*\(\s*\{([^}]*)\}/);
+  if (!match) return [];
+  return match[1].split(',')
+    .map(part => part.trim().split(/[\s:=]/)[0])
+    .filter(key => key && !key.startsWith('...'));
+};
+
+// jam:easy-schema reads the keys from the transpiled source, which fails for
+// untranspiled server code on Meteor 3, so the source is read directly then
+function paramsOf(easy, fn, methodName) {
+  const fromEasySchema = easy._getParams(fn);
+  const params = fromEasySchema.length ? fromEasySchema : destructuredKeys(fn);
+  if (!params.length) {
+    throw new Error(`Cannot tell which keys method '${methodName}' destructures from its `
+      + 'arguments to pick them from the collection schema; pass a schema explicitly');
+  }
+  return params;
+}
+
+// Validates object schemas with jam:easy-schema's check, as jam:method does.
+// A collection's schema is narrowed to the keys run destructures.
+function easySchemaValidator(easy, schema, run, methodName) {
+  const { name, shaped } = easySchemaMeta(schema);
+  let pattern = schema;
+  // A pipeline's input goes to its first step
+  const receiver = run && (run[pipelineSteps] ? run[pipelineSteps][0] : run);
+  if (!shaped) pattern = easy.shape(schema);
+  else if (name && receiver) pattern = easy.pick(schema, paramsOf(easy, receiver, methodName));
+  const partial = easy.shape(pattern, { optionalize: true });
+  const validate = data => {
+    easy.check(data, pattern);
+    return data;
+  };
+  validate.only = data => {
+    easy.check(data, partial);
+    return data;
+  };
+  return validate;
+}
+
 // Builds validate from a schema: a zod-like schema (parse), a SimpleSchema
 // (validate) or a check() pattern. It resolves to the arguments run gets, so
 // zod transforms and defaults apply. validate.only checks just the keys given.
-function schemaValidator(schema) {
+function schemaValidator(schema, run, methodName) {
+  const easy = easySchema();
+  if (easy && isPlainObject(schema)) {
+    return easySchemaValidator(easy, schema, run, methodName);
+  }
+
   // Plain objects are check() patterns, even with a `parse` or `validate` key
   const isInstance = !isPlainObject(schema);
   let validate;
@@ -149,7 +210,7 @@ export class ValidatedMethod {
     // already provided one
     const validatesWithSchema = options.validate === undefined && options.schema !== undefined;
     if (validatesWithSchema) {
-      options.validate = schemaValidator(options.schema);
+      options.validate = schemaValidator(options.schema, options.run, options.name);
     }
 
     // If this is null/undefined, make it an empty object
@@ -406,10 +467,14 @@ const createdMethod = Symbol('createdMethod');
 
 // Each step gets the previous step's result; returning undefined passes the
 // previous value on
-const pipeline = steps => function (input, context) {
-  return steps.reduce((previous, step) => andThen(previous, value =>
-    andThen(step.call(this, value, context), result => (result === undefined ? value : result))
-  ), input);
+const pipeline = steps => {
+  const run = function (input, context) {
+    return steps.reduce((previous, step) => andThen(previous, value =>
+      andThen(step.call(this, value, context), result => (result === undefined ? value : result))
+    ), input);
+  };
+  run[pipelineSteps] = steps;
+  return run;
 };
 
 // createMethod validators may return anything, as in jam:method
@@ -555,12 +620,24 @@ export function attachMethods(collection, methods, options = {}) {
         + 'it already has a property with that name');
     }
   });
+  const easy = easySchema();
   entries.forEach(([key, value]) => {
-    collection[key] = value[createdMethod] ? value : createMethod({
-      name: `${collection._name}.${key}`,
-      ...options,
-      ...value[functionOptions],
-      run: value[wrappedFunction] || value,
+    if (value[createdMethod]) {
+      collection[key] = value;
+      return;
+    }
+    const methodOptions = { ...options, ...value[functionOptions] };
+    const run = value[wrappedFunction] || value;
+    // With jam:easy-schema, validate with the part of the collection's schema
+    // that the function destructures
+    const derivesSchema = easy && collection.schema && run.length > 0 &&
+      methodOptions.schema === undefined && methodOptions.validate === undefined;
+    const name = `${collection._name}.${key}`;
+    collection[key] = createMethod({
+      name,
+      ...methodOptions,
+      ...(derivesSchema && { schema: easy.pick(collection.schema, paramsOf(easy, run, name)) }),
+      run,
     });
   });
   return collection;

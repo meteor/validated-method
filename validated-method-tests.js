@@ -1204,3 +1204,4 @@ import './tests/stub-promise.js';
 import './tests/create-method.js';
 import './tests/functional.js';
 import './tests/attach-methods.js';
+import './tests/easy-schema.js';
